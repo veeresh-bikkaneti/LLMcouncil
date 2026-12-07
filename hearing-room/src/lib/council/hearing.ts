@@ -625,8 +625,8 @@ export const gather = createServerFn({ method: "POST" })
         ].join("\n"),
         user: matter(data.question),
       });
-      let tools = result.tools;
-      let sources = result.sources;
+      const tools = result.tools;
+      const sources = result.sources;
       let summary = "";
       const json = readObject(result.text);
       if (json) {

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Eye, Gavel, HeartPulse, Library, Square } from "lucide-react";
-import { Mascot } from "page-mascot";
-import { runBrowserHearing } from "@/lib/council/browserHearing";
+import { ArrowUpRight, CheckCircle2, CircleAlert, Cpu, Database, Eye, HeartPulse, Library, LoaderCircle, Square } from "lucide-react";
+import { runBrowserHearing, tinyIsWarm } from "@/lib/council/browserHearing";
 import {
   type Brief,
   type CrossNote,
@@ -13,7 +12,6 @@ import {
   SEATS,
   linksIn,
   seatById,
-  toolLabel,
   toMarkdown,
 } from "@/lib/council/protocol";
 
@@ -93,7 +91,6 @@ function saveHistory(docket: Docket) {
 
 export function Chamber() {
   const [draft, setDraft] = useState<string>(PRESETS[0].text);
-  const [mode, setMode] = useState<HearingMode>("quick");
   const [session, setSession] = useState<Session>(EMPTY);
   const [history, setHistory] = useState<Docket[]>([]);
   const [live, setLive] = useState<string | null>(null);
@@ -116,7 +113,6 @@ export function Chamber() {
     stopRef.current = false;
     setViewingRecord(false);
     setLive(null);
-    setMode(nextMode);
     const openLinks = linksIn(question).length > 0;
     setSession({
       ...EMPTY,
@@ -201,7 +197,6 @@ export function Chamber() {
   function openRecord(docket: Docket) {
     setViewingRecord(true);
     setDraft(docket.question);
-    setMode(docket.mode);
     setSession({
       phase: "done",
       mode: docket.mode,
@@ -238,382 +233,184 @@ export function Chamber() {
     URL.revokeObjectURL(url);
   }
 
-  const phaseIndex = session.phase === "sealed" ? 0 : session.phase === "cross" ? 1 : session.phase === "ruling" || session.phase === "done" ? 2 : -1;
+  const legacyRecord = viewingRecord && (Boolean(session.briefs.pulse) || Object.keys(session.notes).length > 0);
+  const visibleSeatIds: SeatId[] = legacyRecord
+    ? SEATS.map((seat) => seat.id)
+    : session.mode === "full"
+      ? ["lens", "stacks"]
+      : ["lens"];
+  const modelReady = tinyIsWarm();
+  const hasOutput = Boolean(session.ruling || Object.keys(session.briefs).length > 0 || session.packet);
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-4 py-6 sm:px-6 sm:py-10">
-      <header className="rise d1 flex flex-wrap items-end justify-between gap-6">
-        <div className="max-w-xl">
-          <p className="font-mono text-xs tracking-[0.22em] text-accent uppercase">Hearing room</p>
-          <h1 className="mt-2 text-balance font-display text-5xl leading-none font-semibold text-fg sm:text-6xl">
-            <span className="mr-3 font-mono text-sm font-normal tracking-[0.18em] text-muted">LLM</span>
-            <span className="italic">Council</span>
-          </h1>
-          <p className="mt-4 max-w-lg text-pretty text-lg text-muted">
-            Paste a GitHub link. No key. No account. Free for anyone.
-          </p>
-          <p className="mt-2 max-w-lg font-mono text-xs tracking-wide text-muted">
-            Nothing downloads into this tab.
-          </p>
+    <main className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="/" aria-label="Council home">
+          <span className="brand-mark">C</span>
+          <span>Council</span>
+        </a>
+        <div className="topbar-status">
+          <span className={"status-pill " + (modelReady ? "status-pill-ready" : "")}>
+            <Cpu className="icon-xs" aria-hidden />
+            {modelReady ? "Model cached" : "Runs locally"}
+          </span>
+          <details className="model-details">
+            <summary>About local mode</summary>
+            <div className="model-popover">
+              <p><strong>Private by default.</strong> The model runs in this browser after a one-time download of about 105 MB.</p>
+              <p>Plain questions stay local. A GitHub link makes a small public request for evidence; the source is shown below.</p>
+            </div>
+          </details>
         </div>
-        <Mascot
-          directions={`${import.meta.env.BASE_URL}mascots/owl-directions.webp`}
-          reactions={`${import.meta.env.BASE_URL}mascots/owl-reactions.webp`}
-          size={168}
-          label="Council clerk"
-          className="shrink-0"
-        />
       </header>
 
-      <div className="mt-8 grid items-start gap-6 lg:grid-cols-[20rem_minmax(0,1fr)]">
-        <section className="rise d2 rounded-card border border-line bg-surface p-4 sm:p-5">
-          <label htmlFor="matter" className="font-mono text-xs tracking-[0.16em] text-muted uppercase">
-            GitHub link or question
-          </label>
+      <div className="app-content">
+        <section className="intro-block">
+          <p className="eyebrow">Local reasoning tool</p>
+          <h1>Ask a question.<br /><span>Get a considered answer.</span></h1>
+          <p className="intro-copy">A small browser-local Council that helps you inspect an idea, a decision, or a public repository without an API key.</p>
+        </section>
+
+        <section className="composer-card" aria-labelledby="ask-heading">
+          <div className="composer-heading">
+            <div>
+              <p className="eyebrow">Your question</p>
+              <h2 id="ask-heading">What should the Council look at?</h2>
+            </div>
+            <span className="character-count">{draft.length}/4000</span>
+          </div>
+          <label htmlFor="matter" className="sr-only">Question or public GitHub URL</label>
           <textarea
             id="matter"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            rows={8}
+            rows={5}
             maxLength={4000}
             disabled={running}
-            placeholder="https://github.com/you/repo — or a question in plain words"
-            className="mt-3 w-full resize-y rounded-xl border border-line bg-bg px-3 py-3 text-base text-fg outline-none transition placeholder:text-muted/70 focus:border-accent disabled:opacity-60"
+            placeholder="Ask a question or paste a public GitHub URL…"
+            className="question-input"
           />
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="example-row" aria-label="Example questions">
+            <span className="example-label">Try an example</span>
             {PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                disabled={running}
-                onClick={() => setDraft(preset.text)}
-                className="min-h-11 rounded-full border border-line px-3 text-sm text-muted transition-[transform,background-color,border-color,color,opacity] duration-150 ease-out hover:border-accent hover:text-fg active:scale-[0.96] disabled:opacity-50"
-              >
+              <button key={preset.label} type="button" disabled={running} onClick={() => setDraft(preset.text)} className="chip-button">
                 {preset.label}
               </button>
             ))}
           </div>
-
-          <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
-            <button
-              type="button"
-              disabled={running || draft.trim().length < 8}
-              onClick={() => void convene("quick")}
-              className="min-h-11 rounded-xl bg-accent px-4 text-base font-semibold text-ink transition-[transform,background-color,opacity] duration-150 ease-out transform-gpu active:scale-[0.96] disabled:opacity-50"
-            >
-              Convene
+          <div className="composer-actions">
+            <button type="button" disabled={running || draft.trim().length < 8} onClick={() => void convene("quick")} className="primary-button">
+              Ask locally
+              <ArrowUpRight className="icon-sm" aria-hidden />
             </button>
-            <button
-              type="button"
-              disabled={running || draft.trim().length < 8}
-              onClick={() => void convene("full")}
-              className="min-h-11 rounded-xl border border-accent px-4 text-base text-fg transition-[transform,background-color,border-color,opacity] duration-150 ease-out hover:bg-raised active:scale-[0.96] disabled:opacity-50"
-            >
-              Full hearing
+            <button type="button" disabled={running || draft.trim().length < 8} onClick={() => void convene("full")} className="secondary-button">
+              Use two perspectives
             </button>
           </div>
-          <p className="mt-3 text-sm text-pretty text-muted">
-            The repo is opened here. A question without a link is looked up for free. Full hearing adds cross-exam and takes longer. Nothing runs until you press.
+          <p className="privacy-note">
+            <Database className="icon-sm" aria-hidden />
+            The first run downloads about 105 MB into this browser cache. GitHub links use a small public evidence request.
           </p>
-          {live ? (
-            <p className="mt-3 text-sm text-accent" role="status">
-              {live}
-            </p>
-          ) : null}
           {running ? (
-            <button
-              type="button"
-              onClick={stop}
-              className="mt-3 inline-flex min-h-11 items-center gap-2 text-sm text-accent"
-            >
-              <Square className="size-3.5 fill-current" aria-hidden />
-              Stop before the next phase
-            </button>
+            <div className="status-card" role="status">
+              <LoaderCircle className="icon-sm spin" aria-hidden />
+              <span>{live ?? "Preparing your local Council…"}</span>
+              <button type="button" onClick={stop} className="stop-button">
+                <Square className="icon-xs" aria-hidden /> Stop after this generation
+              </button>
+            </div>
           ) : null}
           {session.error ? (
-            <p className="mt-3 text-sm text-accent" role="alert">
-              {session.error}
-            </p>
+            <div className="error-card" role="alert">
+              <CircleAlert className="icon-sm" aria-hidden />
+              <span>{session.error}</span>
+            </div>
           ) : null}
         </section>
 
-        <section className="flex min-w-0 flex-col gap-4" aria-live="polite">
-          <ol className="rise d3 grid grid-cols-3 gap-2">
-            {[
-              { n: "01", label: "Sealed" },
-              { n: "02", label: session.mode === "quick" && phaseIndex >= 2 ? "Skipped" : "Cross-exam" },
-              { n: "03", label: "Ruling" },
-            ].map((step, index) => {
-              const active = phaseIndex === index;
-              const done = phaseIndex > index;
-              return (
-                <li
-                  key={step.n}
-                  className={
-                    "rounded-xl border px-3 py-3 " +
-                    (active
-                      ? "border-accent bg-surface"
-                      : done
-                        ? "border-line bg-surface"
-                        : "border-line/70 bg-transparent")
-                  }
-                >
-                  <p className="font-mono text-xs text-accent tabular-nums">{step.n}</p>
-                  <p className={"mt-1 text-sm " + (active || done ? "text-fg" : "text-muted")}>{step.label}</p>
-                </li>
-              );
-            })}
-          </ol>
-
-          {session.phase === "sources" ? (
-            <p className="thinking rounded-card border border-line bg-surface px-5 py-6 text-fg">
-              {live ?? "Opening the repo."}
-            </p>
-          ) : session.packet && (session.packet.summary || session.packet.tools.length > 0) ? (
-            <article className="rounded-card border border-line bg-surface p-4">
-              <p className="font-mono text-xs tracking-[0.16em] text-accent uppercase">Clerk</p>
-              {session.packet.summary ? (
-                <p className="mt-2 text-sm text-pretty text-fg">{session.packet.summary}</p>
-              ) : null}
-              {session.packet.tools.length > 0 ? (
-                <ul className="mt-3 space-y-1 font-mono text-xs text-muted">
-                  {session.packet.tools.map((tool) => (
-                    <li key={`${tool.name}-${tool.detail}`}>{toolLabel(tool)}</li>
-                  ))}
-                </ul>
-              ) : null}
-              {session.packet.sources.length > 0 ? (
-                <ul className="mt-3 space-y-1 text-sm">
-                  {session.packet.sources.map((source) => (
-                    <li key={source.url}>
-                      <a
-                        href={source.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-accent underline-offset-2 hover:underline"
-                      >
-                        {source.title || source.url}
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </article>
-          ) : null}
-
-          <div className="grid gap-3 md:grid-cols-3">
-            {SEATS.map((seat, index) => (
-              <SeatCard
-                key={seat.id}
-                seatId={seat.id}
-                delay={index}
-                brief={session.briefs[seat.id]}
-                note={session.notes[seat.id]}
-                thinking={
-                  (session.phase === "sealed" && !session.briefs[seat.id]) ||
-                  (session.phase === "cross" &&
-                    session.briefs[seat.id]?.status === "done" &&
-                    !session.notes[seat.id])
-                }
-              />
-            ))}
+        <section className="results-area" aria-labelledby="results-heading">
+          <div className="results-heading">
+            <div>
+              <p className="eyebrow">{session.phase === "done" ? "Your result" : "Council output"}</p>
+              <h2 id="results-heading">{session.phase === "done" ? "Answer" : "Ready when you are"}</h2>
+            </div>
+            {session.phase === "done" ? <span className="complete-label"><CheckCircle2 className="icon-sm" aria-hidden /> Complete</span> : null}
           </div>
 
-          {session.ruling ? (
-            <RulingSheet
-              ruling={session.ruling}
-              agreement={session.agreement}
-              onRecord={viewingRecord}
-              onDownload={download}
-            />
-          ) : session.phase === "ruling" ? (
-            <p className="thinking rounded-card border border-line bg-surface px-5 py-6 font-display text-xl italic text-muted">
-              The chair is reading only what was filed.
-            </p>
+          {!hasOutput && !running ? (
+            <div className="empty-card">
+              <div className="empty-icon"><Cpu className="icon-md" aria-hidden /></div>
+              <div>
+                <h3>Nothing here yet.</h3>
+                <p>Ask a question above. Quick mode uses one local response; two perspectives gives you a second view before the deterministic comparison.</p>
+              </div>
+            </div>
           ) : null}
-        </section>
-      </div>
 
-      {history.length > 0 ? (
-        <section className="rise d4 mt-10">
-          <h2 className="font-mono text-xs tracking-[0.16em] text-muted uppercase">On the record</h2>
-          <ul className="mt-3 flex gap-2 overflow-x-auto pb-2">
-            {history.map((docket) => (
-              <li key={docket.id} className="shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openRecord(docket)}
-                  className="min-h-11 max-w-64 rounded-xl border border-line bg-surface px-3 py-2 text-left transition-[transform,background-color,border-color,opacity] duration-150 ease-out hover:border-accent active:scale-[0.96]"
-                >
-                  <p className="truncate text-sm text-fg">{docket.question}</p>
-                  <p className="mt-1 font-mono text-xs text-muted tabular-nums">
-                    {docket.mode === "full" ? "Full" : "Quick"}
-                    {docket.agreement === null ? "" : ` · ${docket.agreement}%`}
-                  </p>
-                </button>
-              </li>
-            ))}
-          </ul>
+          {session.phase === "sources" && live ? <div className="status-card status-card-large" role="status"><LoaderCircle className="icon-sm spin" aria-hidden />{live}</div> : null}
+
+          {session.packet && (session.packet.summary || session.packet.tools.length > 0) ? (
+            <details className="details-card" open={session.phase !== "done"}>
+              <summary><span>Evidence used</span><span className="summary-meta">{session.packet.sources.length ? `${session.packet.sources.length} source${session.packet.sources.length === 1 ? "" : "s"}` : "Local-only"}</span></summary>
+              <div className="details-body">
+                {session.packet.summary ? <p>{session.packet.summary}</p> : null}
+                {session.packet.sources.length > 0 ? (
+                  <ul className="source-list">
+                    {session.packet.sources.map((source) => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title || source.url}<ArrowUpRight className="icon-xs" aria-hidden /></a></li>)}
+                  </ul>
+                ) : <p className="muted-copy">No public source was opened. This answer uses only the question and the local model.</p>}
+              </div>
+            </details>
+          ) : null}
+
+          {Object.keys(session.briefs).length > 0 ? (
+            <div className={"response-grid " + (visibleSeatIds.length > 1 ? "response-grid-two" : "response-grid-one")}>
+              {visibleSeatIds.map((seatId, index) => (
+                <SeatCard key={seatId} seatId={seatId} delay={index} brief={session.briefs[seatId]} note={session.notes[seatId]} thinking={session.phase === "sealed" && !session.briefs[seatId]} />
+              ))}
+            </div>
+          ) : null}
+
+          {session.ruling ? <RulingSheet ruling={session.ruling} agreement={session.agreement} onRecord={viewingRecord} onDownload={download} /> : null}
         </section>
-      ) : null}
+
+        {history.length > 0 ? (
+          <section className="history-section" aria-labelledby="history-heading">
+            <div className="results-heading"><div><p className="eyebrow">Saved in this browser</p><h2 id="history-heading">Recent questions</h2></div></div>
+            <div className="history-list">
+              {history.map((docket) => (
+                <button key={docket.id} type="button" onClick={() => openRecord(docket)} className="history-item">
+                  <span className="history-question">{docket.question}</span>
+                  <span className="history-meta">{docket.mode === "full" ? "Two perspectives" : "Quick"}{docket.agreement === null ? "" : ` · ${docket.agreement}% shared wording`}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
+      </div>
     </main>
   );
 }
 
-function SeatCard({
-  seatId,
-  brief,
-  note,
-  thinking,
-  delay,
-}: {
-  seatId: SeatId;
-  brief?: Brief;
-  note?: CrossNote;
-  thinking: boolean;
-  delay: number;
-}) {
+function SeatCard({ seatId, brief, note, thinking, delay }: { seatId: SeatId; brief?: Brief; note?: CrossNote; thinking: boolean; delay: number }) {
   const seat = seatById(seatId);
   const Icon = ICONS[seatId];
   return (
-    <article
-      className={
-        "rise rounded-card flex min-h-52 flex-col border border-line bg-surface p-4 " +
-        (thinking ? "thinking " : "") +
-        (delay === 0 ? "d2" : delay === 1 ? "d3" : "d4")
-      }
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="font-mono text-xs tracking-[0.16em] text-accent uppercase">{seat.office}</p>
-          <h2 className="font-display text-2xl leading-tight font-semibold text-fg">{seat.name}</h2>
-          <p className="mt-1 font-mono text-[10px] tracking-[0.14em] text-muted uppercase">In this tab</p>
-        </div>
-        <Icon className="size-5 text-muted" aria-hidden />
-      </div>
-      {!brief ? (
-        <p className="mt-4 text-sm text-pretty text-muted">{seat.mandate}</p>
-      ) : brief.status === "error" ? (
-        <p className="mt-4 text-sm text-accent">{brief.error}</p>
-      ) : (
-        <div className="mt-4 flex flex-1 flex-col gap-3">
-          {say(brief.stance) && say(brief.stance) !== say(brief.answer) ? (
-            <p className="font-display text-base text-pretty text-fg italic">{say(brief.stance)}</p>
-          ) : null}
-          <p className="text-sm text-pretty text-fg">{say(brief.answer) || "No sentence was filed."}</p>
-          {brief.claims.filter((claim) => say(claim)).length > 0 ? (
-            <ol className="space-y-1.5 text-sm text-fg">
-              {brief.claims.filter((claim) => say(claim)).map((claim) => (
-                <li key={claim} className="border-l border-accent pl-2">
-                  {say(claim)}
-                </li>
-              ))}
-            </ol>
-          ) : null}
-          <p className="mt-auto font-mono text-xs text-muted tabular-nums">Confidence {brief.confidence}</p>
-          {brief.tools && brief.tools.length > 0 ? (
-            <ul className="space-y-1 font-mono text-xs text-muted">
-              {brief.tools.map((tool) => (
-                <li key={`${tool.name}-${tool.detail}`}>{toolLabel(tool)}</li>
-              ))}
-            </ul>
-          ) : null}
-          {note?.status === "done" ? (
-            <p className="text-sm text-muted">
-              Votes <span className="text-fg">{seatById(note.vote).name}</span>
-              {note.objections.length > 0
-                ? ` · objects to ${note.objections.map((item) => seatById(item.target).name).join(", ")}`
-                : ""}
-            </p>
-          ) : null}
-        </div>
-      )}
+    <article className={"response-card rise d" + Math.min(delay + 2, 4)}>
+      <div className="response-card-heading"><div><p className="response-role">{seat.office}</p><h3>{seat.name}</h3></div><Icon className="icon-md muted-icon" aria-hidden /></div>
+      {!brief ? <p className="muted-copy">{thinking ? "Writing a local response…" : seat.mandate}</p> : brief.status === "error" ? <p className="error-copy">{brief.error}</p> : <div className="response-copy"><p className="response-answer">{say(brief.answer) || "No response returned."}</p>{brief.claims.filter((claim) => say(claim)).length > 0 ? <ul className="claim-list">{brief.claims.filter((claim) => say(claim)).map((claim) => <li key={claim}>{say(claim)}</li>)}</ul> : null}<span className="response-confidence">Local response · confidence {brief.confidence}</span>{note?.status === "done" ? <span className="response-confidence">Historical cross-note: {seatById(note.vote).name}</span> : null}</div>}
     </article>
   );
 }
 
-function RulingSheet({
-  ruling,
-  agreement,
-  onRecord,
-  onDownload,
-}: {
-  ruling: Ruling;
-  agreement: number | null;
-  onRecord: boolean;
-  onDownload: () => void;
-}) {
+function RulingSheet({ ruling, agreement, onRecord, onDownload }: { ruling: Ruling; agreement: number | null; onRecord: boolean; onDownload: () => void }) {
   return (
-    <article className="rise rounded-card bg-paper p-5 text-ink sm:p-7">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <Gavel className="size-5" aria-hidden />
-          <h2 className="font-display text-3xl italic font-semibold">Ruling</h2>
-        </div>
-        <button
-          type="button"
-          onClick={onDownload}
-          className="min-h-11 rounded-full border border-ink/20 px-4 text-sm transition hover:bg-ink/5 active:scale-[0.96]"
-        >
-          Save markdown
-        </button>
-      </div>
-      {onRecord ? (
-        <p className="mt-2 font-mono text-xs tracking-[0.14em] uppercase opacity-70">From the record</p>
-      ) : null}
-      <p className="mt-4 text-pretty text-lg leading-relaxed">{say(ruling.verdict) || "No sentence was filed."}</p>
-
-      <div className="mt-6 grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
-        <div>
-          <p className="font-mono text-xs tracking-[0.14em] uppercase opacity-70">Agreement</p>
-          <p className="font-display text-4xl font-semibold tabular-nums">
-            {agreement === null ? "—" : agreement}
-            {agreement === null ? null : <span className="text-xl">%</span>}
-          </p>
-        </div>
-        <div>
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
-            <div
-              className="h-full bg-accent transition-[width] duration-500 ease-out"
-              style={{ width: `${agreement ?? 0}%` }}
-            />
-          </div>
-          <p className="mt-2 text-sm leading-relaxed opacity-80">
-            Shared wording across claims
-            {agreement === null ? " needs two filed briefs" : ""}. Not a count of seats that replied. Chair’s own
-            confidence is {ruling.chairConfidence}.
-          </p>
-        </div>
-      </div>
-
-      {ruling.actions.filter((action) => say(action)).length > 0 ? (
-        <ol className="mt-6 space-y-2">
-          {ruling.actions.filter((action) => say(action)).map((action, index) => (
-            <li key={action} className="flex gap-3 text-base">
-              <span className="font-mono text-sm tabular-nums opacity-60">{index + 1}</span>
-              <span>{say(action)}</span>
-            </li>
-          ))}
-        </ol>
-      ) : null}
-
-      {say(ruling.dissent) || ruling.openQuestions.some((question) => say(question)) ? (
-        <div className="mt-6 border-t border-ink/15 pt-4">
-          {say(ruling.dissent) ? (
-            <>
-              <p className="font-mono text-xs tracking-[0.14em] uppercase opacity-70">Dissent kept</p>
-              <p className="mt-2 text-pretty">{say(ruling.dissent)}</p>
-            </>
-          ) : null}
-          {ruling.openQuestions.some((question) => say(question)) ? (
-            <ul className="mt-3 space-y-1 text-sm opacity-80">
-              {ruling.openQuestions.filter((question) => say(question)).map((question) => (
-                <li key={question}>{say(question)}</li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
+    <article className="answer-card">
+      <div className="answer-card-heading"><div><p className="eyebrow">Deterministic comparison{onRecord ? " · saved result" : ""}</p><h2>Answer</h2></div><button type="button" onClick={onDownload} className="text-button">Save markdown <ArrowUpRight className="icon-xs" aria-hidden /></button></div>
+      <p className="answer-text">{say(ruling.verdict) || "No answer returned."}</p>
+      <div className="answer-meta"><span>Confidence {ruling.chairConfidence}</span><span>{agreement === null ? "One local response" : `${agreement}% shared wording`}</span><span>Generated in this browser</span></div>
+      {ruling.actions.filter((action) => say(action)).length > 0 ? <div className="next-steps"><p className="eyebrow">Suggested next steps</p><ul>{ruling.actions.filter((action) => say(action)).map((action) => <li key={action}>{say(action)}</li>)}</ul></div> : null}
+      {say(ruling.dissent) || ruling.openQuestions.some((question) => say(question)) ? <details className="answer-details"><summary>Uncertainty and dissent</summary>{say(ruling.dissent) ? <p>{say(ruling.dissent)}</p> : null}{ruling.openQuestions.some((question) => say(question)) ? <ul>{ruling.openQuestions.filter((question) => say(question)).map((question) => <li key={question}>{say(question)}</li>)}</ul> : null}</details> : null}
     </article>
   );
 }
