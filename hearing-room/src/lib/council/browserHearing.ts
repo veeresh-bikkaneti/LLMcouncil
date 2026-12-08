@@ -6,10 +6,8 @@ import {
   type Packet,
   type Ruling,
   type SeatId,
-  SEATS,
   agreementScore,
   formatPacket,
-  isSeatId,
   linksIn,
   seatById,
 } from "./protocol.ts";
@@ -27,6 +25,7 @@ type Progress = {
 let model: TinyPipe | null = null;
 let loading: Promise<TinyPipe> | null = null;
 let retriedLoad = false;
+let activeRun = false;
 
 export function tinyIsWarm(): boolean {
   return model != null;
@@ -358,33 +357,6 @@ function clipField(value: unknown, max: number): string {
   return "";
 }
 
-function asSeat(value: unknown): SeatId | null {
-  const raw = clip(value, 20).toLowerCase();
-  return isSeatId(raw) ? raw : null;
-}
-
-function objectionsFrom(value: unknown, self: SeatId): { target: SeatId; point: string }[] {
-  const list = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
-  const out: { target: SeatId; point: string }[] = [];
-  for (const entry of list) {
-    if (typeof entry === "string") {
-      const match = /^(lens|stacks|pulse)\s*[:\-]\s*(.+)$/i.exec(entry);
-      const target = match ? asSeat(match[1]) : null;
-      const point = match ? clip(match[2], 180) : "";
-      if (!target || target === self || !point) continue;
-      out.push({ target, point });
-      continue;
-    }
-    if (!entry || typeof entry !== "object") continue;
-    const row = normalizeKeys(entry as Record<string, unknown>);
-    const target = asSeat(row.target);
-    const point = clipField(row.point, 180);
-    if (!target || target === self || !point) continue;
-    out.push({ target, point });
-  }
-  return out.slice(0, 2);
-}
-
 async function clearModelCache(): Promise<void> {
   try {
     if (typeof caches === "undefined") return;
@@ -491,8 +463,11 @@ async function ensureTiny(onStatus: (text: string) => void): Promise<TinyPipe> {
   return loading;
 }
 
-const SEAT_CUE = "One sentence. No labels.";
-const CROSS_CUE = "One sentence. Name the other seat, then the objection.";
+const SEAT_CUE = "One short sentence. No labels.";
+const LOCAL_RUN_SEATS: Record<HearingMode, SeatId[]> = {
+  quick: ["lens"],
+  full: ["lens", "stacks"],
+};
 
 async function complete(pipe: TinyPipe, system: string, user: string, tokens: number, cue: string): Promise<string> {
   const room = Math.max(0, 1800 - cue.length - 1);
@@ -557,6 +532,31 @@ async function githubGet(path: string, raw = false): Promise<Response> {
   });
 }
 
+async function limitedText(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers.get("content-length") ?? 0);
+  if (declared > maxBytes) return "";
+  if (!response.body) return (await response.text()).slice(0, maxBytes);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = "";
+  try {
+    while (total < maxBytes) {
+      const next = await reader.read();
+      if (next.done) break;
+      const chunk = next.value;
+      const remaining = maxBytes - total;
+      const bytes = chunk.byteLength > remaining ? chunk.slice(0, remaining) : chunk;
+      text += decoder.decode(bytes, { stream: bytes.byteLength < chunk.byteLength });
+      total += bytes.byteLength;
+      if (bytes.byteLength < chunk.byteLength) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return text;
+}
+
 async function openGithub(owner: string, repo: string, path?: string): Promise<Packet> {
   const base = `/repos/${owner}/${repo}`;
   const repoRes = await githubGet(base);
@@ -568,7 +568,7 @@ async function openGithub(owner: string, repo: string, path?: string): Promise<P
   }
   const meta = (await repoRes.json()) as { description?: string };
   const readmeRes = await githubGet(`${base}/readme`, true);
-  const readme = readmeRes.ok ? (await readmeRes.text()).slice(0, 700) : "";
+  const readme = readmeRes.ok ? (await limitedText(readmeRes, 4_000)).slice(0, 700) : "";
   let file = "";
   const wanted = path && !path.includes("..") ? path : "";
   let picked = wanted;
@@ -585,41 +585,13 @@ async function openGithub(owner: string, repo: string, path?: string): Promise<P
   }
   if (picked && !/\.(png|jpg|jpeg|gif|webp|vsix|lock|map)$/i.test(picked)) {
     const fileRes = await githubGet(`${base}/contents/${picked.split("/").map(encodeURIComponent).join("/")}`, true);
-    if (fileRes.ok) file = `${picked}\n${(await fileRes.text()).slice(0, 700)}`;
+    if (fileRes.ok) file = `${picked}\n${(await limitedText(fileRes, 4_000)).slice(0, 700)}`;
   }
   const summary = [meta.description ?? "", readme, file].filter(Boolean).join("\n").slice(0, 1400);
   return {
     summary: summary || "The repo opened, but there was no readable text.",
     sources: [{ title: `${owner}/${repo}`, url: `https://github.com/${owner}/${repo}` }],
     tools: [{ name: "read_github", detail: `${owner}/${repo}${picked ? `/${picked}` : ""}` }],
-  };
-}
-
-async function openWeb(question: string): Promise<Packet> {
-  const q = question.replace(/\s+/g, " ").trim().slice(0, 160);
-  const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&utf8=1&format=json&origin=*&srlimit=1`;
-  const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(8_000) });
-  if (!searchRes.ok) {
-    return { summary: `Lookup returned ${searchRes.status}.`, sources: [], tools: [{ name: "web_search", detail: "wikipedia" }] };
-  }
-  const search = (await searchRes.json()) as { query?: { search?: { title?: string; snippet?: string }[] } };
-  const hit = search.query?.search?.[0];
-  if (!hit?.title) {
-    return { summary: "No public page matched that question.", sources: [], tools: [{ name: "web_search", detail: q }] };
-  }
-  const pageUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&titles=${encodeURIComponent(hit.title)}&format=json&origin=*`;
-  const pageRes = await fetch(pageUrl, { signal: AbortSignal.timeout(8_000) });
-  let extract = (hit.snippet ?? "").replace(/<[^>]+>/g, "");
-  if (pageRes.ok) {
-    const page = (await pageRes.json()) as { query?: { pages?: Record<string, { extract?: string }> } };
-    const first = Object.values(page.query?.pages ?? {})[0];
-    if (first?.extract) extract = first.extract;
-  }
-  const slug = encodeURIComponent(hit.title.replace(/ /g, "_"));
-  return {
-    summary: extract.slice(0, 1400) || "The page had no readable text.",
-    sources: [{ title: hit.title, url: `https://en.wikipedia.org/wiki/${slug}` }],
-    tools: [{ name: "web_search", detail: hit.title }],
   };
 }
 
@@ -635,23 +607,17 @@ async function openPacket(question: string): Promise<Packet> {
       }
     }
   }
-  try {
-    return await openWeb(question);
-  } catch (error) {
-    return { summary: errorText(error), sources: [], tools: [] };
-  }
+  return {
+    summary: "No public source opened. The answer below uses only the question and the local model.",
+    sources: [],
+    tools: [],
+  };
 }
 
 const SEAT_SYSTEM: Record<SeatId, string> = {
   lens: "You are Lens. One sentence: what a person misreads. Words only.",
   stacks: "You are Stacks. One sentence: the defect and the smallest fix. Words only.",
   pulse: "You are Pulse. One sentence: who is blocked, and how urgent. Words only.",
-};
-
-const CROSS_SYSTEM: Record<SeatId, string> = {
-  lens: "You are Lens. One sentence objecting to another seat.",
-  stacks: "You are Stacks. One sentence objecting to another seat.",
-  pulse: "You are Pulse. One sentence objecting to another seat.",
 };
 
 export function briefFrom(seatId: SeatId, text: string): Brief {
@@ -721,7 +687,10 @@ export function fileRuling(briefs: Brief[]): Ruling {
   if (done.length === 0) {
     return { verdict: "No seat filed a sentence.", actions: [], dissent: "", openQuestions: [], chairConfidence: 0 };
   }
-  const lead = [...done].sort((a, b) => b.confidence - a.confidence)[0]!;
+  const lead = [...done].sort((a, b) => {
+    const confidence = b.confidence - a.confidence;
+    return confidence !== 0 ? confidence : a.seatId.localeCompare(b.seatId);
+  })[0]!;
   const actions = [
     ...new Set(
       done
@@ -767,87 +736,45 @@ export async function runBrowserHearing(opts: {
   | { stopped: true }
   | { stopped: false; packet: Packet; briefs: Brief[]; notes: CrossNote[]; ruling: Ruling; agreement: number | null }
 > {
-  const links = linksIn(opts.question);
-  opts.onStatus(links.length ? "Opening the GitHub repo…" : "No link to open.");
-  const packet = await openPacket(opts.question);
-  if (opts.stopped()) return { stopped: true };
-  opts.onPacket(packet);
-
-  const record = formatPacket(packet);
-  const matter = `Matter:\n${opts.question.slice(0, 900)}${record ? `\n\nRecord:\n${record}` : ""}`;
-  const briefs: Brief[] = [];
-
-  for (const seat of SEATS) {
+  if (activeRun) throw new Error("A hearing is already running in this browser.");
+  activeRun = true;
+  try {
+    const links = linksIn(opts.question);
+    opts.onStatus(links.length ? "Opening the GitHub repo…" : "Using local reasoning only.");
+    const packet = await openPacket(opts.question);
     if (opts.stopped()) return { stopped: true };
-    opts.onStatus(`${seat.name} is writing…`);
-    try {
-      const text = await ask(SEAT_SYSTEM[seat.id], matter, 80, opts.onStatus, SEAT_CUE);
-      const brief = briefFrom(seat.id, text);
-      briefs.push(brief);
-      opts.onBrief(brief);
-    } catch (error) {
-      const brief = errorBrief(seat.id, error);
-      briefs.push(brief);
-      opts.onBrief(brief);
-    }
-  }
+    opts.onPacket(packet);
 
-  if (opts.stopped()) return { stopped: true };
-  const usable = briefs.filter((brief) => brief.status === "done");
-  if (usable.length === 0) {
-    throw new Error(briefs[0]?.error ?? "Every seat failed.");
-  }
+    const record = formatPacket(packet);
+    const matter = `Matter:\n${opts.question.slice(0, 900)}${record ? `\n\nRecord:\n${record}` : ""}`;
+    const briefs: Brief[] = [];
 
-  const notes: CrossNote[] = [];
-  if (opts.mode === "full") {
-    for (const brief of usable) {
+    for (const seatId of LOCAL_RUN_SEATS[opts.mode]) {
       if (opts.stopped()) return { stopped: true };
-      const seat = seatById(brief.seatId);
-      opts.onStatus(`${seat.name} is cross-examining…`);
-      const peers = usable.filter((item) => item.seatId !== brief.seatId);
-      const peerText = peers
-        .map((item) => `${item.seatId}: ${item.claims.join("; ") || item.stance}`)
-        .join("\n");
+      const seat = seatById(seatId);
+      opts.onStatus(`${seat.name} is writing locally…`);
       try {
-        const text = await ask(
-          CROSS_SYSTEM[brief.seatId],
-          `Your claims: ${brief.claims.join("; ")}\nOthers:\n${peerText}`,
-          80,
-          opts.onStatus,
-          CROSS_CUE,
-        );
-        const json = readObject(text);
-        const vote = asSeat(json?.vote) ?? brief.seatId;
-        const note: CrossNote = {
-          seatId: brief.seatId,
-          status: json ? "done" : "error",
-          objections: objectionsFrom(json?.objections, brief.seatId),
-          agreements: asStrings(json?.agreements, 2, 160),
-          vote,
-          revisedConfidence: json ? asNumber(json.revisedConfidence) : 0,
-          error: json ? undefined : "Cross-exam was not readable.",
-        };
-        notes.push(note);
-        opts.onNote(note);
+        const text = await ask(SEAT_SYSTEM[seat.id], matter, 96, opts.onStatus, SEAT_CUE);
+        const brief = briefFrom(seat.id, text);
+        briefs.push(brief);
+        opts.onBrief(brief);
       } catch (error) {
-        const note: CrossNote = {
-          seatId: brief.seatId,
-          status: "error",
-          objections: [],
-          agreements: [],
-          vote: brief.seatId,
-          revisedConfidence: 0,
-          error: errorText(error).slice(0, 200),
-        };
-        notes.push(note);
-        opts.onNote(note);
+        const brief = errorBrief(seat.id, error);
+        briefs.push(brief);
+        opts.onBrief(brief);
       }
     }
-  }
 
-  if (opts.stopped()) return { stopped: true };
-  opts.onStatus("Filing the ruling…");
-  const agreement = agreementScore(briefs, notes);
-  const ruling = fileRuling(usable);
-  return { stopped: false, packet, briefs, notes, ruling, agreement };
+    if (opts.stopped()) return { stopped: true };
+    const usable = briefs.filter((brief) => brief.status === "done");
+    if (usable.length === 0) throw new Error(briefs[0]?.error ?? "The local model did not return an answer.");
+
+    opts.onStatus("Filing the deterministic local ruling…");
+    const notes: CrossNote[] = [];
+    const agreement = agreementScore(briefs, notes);
+    const ruling = fileRuling(usable);
+    return { stopped: false, packet, briefs, notes, ruling, agreement };
+  } finally {
+    activeRun = false;
+  }
 }

@@ -154,6 +154,13 @@ describe("fileRuling", () => {
     assert.equal(ruling.verdict.includes("unstructured"), false);
     assert.ok(ruling.verdict === "Guard the empty list." || ruling.verdict === "The user cannot see the next step.");
   });
+
+  it("breaks equal-confidence ties by seat id, not generation order", () => {
+    const lens = briefFrom("lens", '{"answer":"Prefer the visible fix.","confidence":50}');
+    const stacks = briefFrom("stacks", '{"answer":"Prefer the hidden fix.","confidence":50}');
+    assert.equal(fileRuling([stacks, lens]).verdict, "Prefer the visible fix.");
+    assert.equal(fileRuling([lens, stacks]).verdict, "Prefer the visible fix.");
+  });
 });
 
 describe("rulingFrom", () => {
