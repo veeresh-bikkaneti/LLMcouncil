@@ -321,6 +321,9 @@ export function Chamber() {
       : ["lens"];
   const modelReady = tinyIsWarm();
   const hasOutput = Boolean(session.ruling || Object.keys(session.briefs).length > 0 || session.packet);
+  const hasEvidencePhase = session.phase === "sources" || Boolean(session.packet);
+  const phaseIndex = session.phase === "sources" ? 1 : session.phase === "sealed" || session.phase === "cross" ? (hasEvidencePhase ? 2 : 1) : session.phase === "ruling" || session.phase === "done" ? (hasEvidencePhase ? 3 : 2) : 0;
+  const phaseSteps = ["Intake", ...(hasEvidencePhase ? ["Evidence"] : []), session.mode === "full" ? "Perspectives" : "Perspective", "Comparison"];
 
   return (
     <main className="app-shell">
@@ -358,6 +361,9 @@ export function Chamber() {
 
         {mode === "council" ? (
           <>
+        <div className="phase-rail" aria-label="Council progress">
+          {phaseSteps.map((label, index) => <span key={label} className={index < phaseIndex ? "phase-step phase-step-done" : index === phaseIndex ? "phase-step phase-step-current" : "phase-step"}><span className="phase-dot" aria-hidden>{index < phaseIndex ? "✓" : index + 1}</span>{label}</span>)}
+        </div>
 
         <section className="composer-card" aria-labelledby="ask-heading">
           <div className="composer-heading">
@@ -375,6 +381,7 @@ export function Chamber() {
             rows={5}
             maxLength={4000}
             disabled={running}
+            onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !running && draft.trim().length >= 8) void convene("quick"); }}
             placeholder="Ask a question or paste a public GitHub URL…"
             className="question-input"
           />
@@ -505,7 +512,7 @@ function SeatCard({ seatId, brief, note, thinking, delay }: { seatId: SeatId; br
   const Icon = ICONS[seatId];
   return (
     <article className={"response-card rise d" + Math.min(delay + 2, 4)}>
-      <div className="response-card-heading"><div><p className="response-role">{seat.office}</p><h3>{seat.name}</h3></div><Icon className="icon-md muted-icon" aria-hidden /></div>
+      <div className="response-card-heading"><div className="agent-heading"><span className={"agent-avatar agent-avatar-" + seatId} aria-hidden>{seat.name.slice(0, 1)}</span><div><p className="response-role">{seat.office}</p><h3>{seat.name}</h3></div></div><Icon className="icon-md muted-icon" aria-hidden /></div>
       {!brief ? <p className="muted-copy">{thinking ? "Writing a local response…" : seat.mandate}</p> : brief.status === "error" ? <p className="error-copy">{brief.error}</p> : <div className="response-copy"><p className="response-answer">{say(brief.answer) || "No response returned."}</p>{brief.claims.filter((claim) => say(claim)).length > 0 ? <ul className="claim-list">{brief.claims.filter((claim) => say(claim)).map((claim) => <li key={claim}>{say(claim)}</li>)}</ul> : null}<span className="response-confidence">Local response · confidence {brief.confidence}</span>{note?.status === "done" ? <span className="response-confidence">Historical cross-note: {seatById(note.vote).name}</span> : null}</div>}
     </article>
   );
@@ -514,7 +521,7 @@ function SeatCard({ seatId, brief, note, thinking, delay }: { seatId: SeatId; br
 function RulingSheet({ ruling, agreement, onRecord, onDownload }: { ruling: Ruling; agreement: number | null; onRecord: boolean; onDownload: () => void }) {
   return (
     <article className="answer-card">
-      <div className="answer-card-heading"><div><p className="eyebrow">Deterministic comparison{onRecord ? " · saved result" : ""}</p><h2>Answer</h2></div><button type="button" onClick={onDownload} className="text-button">Save markdown <ArrowUpRight className="icon-xs" aria-hidden /></button></div>
+      <div className="answer-card-heading"><div className="judge-heading"><span className="judge-badge" aria-hidden>J</span><div><p className="eyebrow">Deterministic comparison{onRecord ? " · saved result" : ""}</p><h2>Answer</h2></div></div><button type="button" onClick={onDownload} className="text-button">Save markdown <ArrowUpRight className="icon-xs" aria-hidden /></button></div>
       <p className="answer-text">{say(ruling.verdict) || "No answer returned."}</p>
       <div className="answer-meta"><span>Confidence {ruling.chairConfidence}</span><span>{agreement === null ? "One local response" : `${agreement}% shared wording`}</span><span>Generated in this browser</span></div>
       {ruling.actions.filter((action) => say(action)).length > 0 ? <div className="next-steps"><p className="eyebrow">Suggested next steps</p><ul>{ruling.actions.filter((action) => say(action)).map((action) => <li key={action}>{say(action)}</li>)}</ul></div> : null}
