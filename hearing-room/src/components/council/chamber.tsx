@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, CheckCircle2, CircleAlert, Cpu, Database, Eye, HeartPulse, Library, LoaderCircle, Square } from "lucide-react";
-import { runBrowserHearing, tinyIsWarm } from "@/lib/council/browserHearing";
+import { chatMessage, runBrowserHearing, runPersonalChat, tinyIsWarm } from "@/lib/council/browserHearing";
 import {
   type Brief,
+  type ChatMessage,
+  CHAT_LIMITS,
   type CrossNote,
   type Docket,
   type HearingMode,
@@ -13,9 +15,11 @@ import {
   linksIn,
   seatById,
   toMarkdown,
+  validChatMessages,
 } from "@/lib/council/protocol";
 
 const HISTORY_KEY = "llmcouncil.docket.v1";
+const CHAT_KEY = "llmcouncil.chat.v1";
 
 const PRESETS = [
   {
@@ -89,16 +93,41 @@ function saveHistory(docket: Docket) {
   return next;
 }
 
+function loadChat(): ChatMessage[] {
+  try {
+    const raw = localStorage.getItem(CHAT_KEY);
+    if (!raw || new TextEncoder().encode(raw).byteLength > CHAT_LIMITS.maxStoredBytes) return [];
+    return validChatMessages(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function saveChat(messages: ChatMessage[]) {
+  try { localStorage.setItem(CHAT_KEY, JSON.stringify(validChatMessages(messages))); } catch { /* storage is optional */ }
+}
+
 export function Chamber() {
   const [draft, setDraft] = useState<string>(PRESETS[0].text);
   const [session, setSession] = useState<Session>(EMPTY);
   const [history, setHistory] = useState<Docket[]>([]);
+  const [mode, setMode] = useState<"council" | "chat">("council");
+  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatLive, setChatLive] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [chatRunning, setChatRunning] = useState(false);
   const [live, setLive] = useState<string | null>(null);
   const [viewingRecord, setViewingRecord] = useState(false);
   const stopRef = useRef(false);
+  const chatStopRef = useRef(false);
+  const mountedRef = useRef(true);
+  const chatRequestRef = useRef(0);
 
   useEffect(() => {
     setHistory(loadHistory());
+    setChat(loadChat());
+    return () => { mountedRef.current = false; };
   }, []);
 
   const running =
@@ -194,6 +223,57 @@ export function Chamber() {
     stopRef.current = true;
   }
 
+  async function sendChat() {
+    const question = chatDraft.trim();
+    if (!question || running || chatRunning) return;
+    const request = ++chatRequestRef.current;
+    const user = chatMessage("user", question);
+    const next = [...chat, user];
+    setChat(next);
+    saveChat(next);
+    setChatDraft("");
+    setChatError(null);
+    chatStopRef.current = false;
+    setChatRunning(true);
+    try {
+      const result = await runPersonalChat({
+        messages: next,
+        question,
+        stopped: () => chatStopRef.current || !mountedRef.current || request !== chatRequestRef.current,
+        onStatus: (text) => { if (mountedRef.current && request === chatRequestRef.current) setChatLive(text); },
+      });
+      if (!mountedRef.current || request !== chatRequestRef.current) return;
+      if (result.status === "completed") {
+        const withAnswer = [...next, result.message];
+        setChat(withAnswer);
+        saveChat(withAnswer);
+      } else if (result.status === "failed") {
+        const failed = [...next, chatMessage("assistant", `Local response failed: ${result.error}`)];
+        setChat(failed);
+        saveChat(failed);
+        setChatError(result.error);
+      }
+    } catch (error) {
+      if (mountedRef.current && request === chatRequestRef.current) setChatError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (mountedRef.current && request === chatRequestRef.current) { setChatRunning(false); setChatLive(null); }
+    }
+  }
+
+  function stopChat() {
+    chatStopRef.current = true;
+    setChatLive("Stopping after the current local generation…");
+  }
+
+  function clearChat() {
+    chatRequestRef.current += 1;
+    chatStopRef.current = true;
+    setChat([]);
+    setChatError(null);
+    setChatLive(null);
+    try { localStorage.removeItem(CHAT_KEY); } catch { /* storage is optional */ }
+  }
+
   function openRecord(docket: Docket) {
     setViewingRecord(true);
     setDraft(docket.question);
@@ -267,9 +347,17 @@ export function Chamber() {
       <div className="app-content">
         <section className="intro-block">
           <p className="eyebrow">Local reasoning tool</p>
-          <h1>Ask a question.<br /><span>Get a considered answer.</span></h1>
-          <p className="intro-copy">A small browser-local Council that helps you inspect an idea, a decision, or a public repository without an API key.</p>
+          <h1>{mode === "council" ? <>Ask a question.<br /><span>Get a considered answer.</span></> : <>Talk it through.<br /><span>Keep it local.</span></>}</h1>
+          <p className="intro-copy">A small browser-local tool that runs without an API key. Your conversation stays in this browser.</p>
         </section>
+
+        <div className="mode-switch" role="tablist" aria-label="Local tool mode">
+          <button type="button" role="tab" aria-selected={mode === "council"} onClick={() => setMode("council")} className={mode === "council" ? "mode-button mode-button-active" : "mode-button"}>Council</button>
+          <button type="button" role="tab" aria-selected={mode === "chat"} onClick={() => setMode("chat")} className={mode === "chat" ? "mode-button mode-button-active" : "mode-button"}>Personal chat</button>
+        </div>
+
+        {mode === "council" ? (
+          <>
 
         <section className="composer-card" aria-labelledby="ask-heading">
           <div className="composer-heading">
@@ -387,8 +475,28 @@ export function Chamber() {
             </div>
           </section>
         ) : null}
+          </>
+        ) : (
+          <ChatPanel messages={chat} draft={chatDraft} running={chatRunning} live={chatLive} error={chatError} onDraft={setChatDraft} onSend={() => void sendChat()} onStop={stopChat} onClear={clearChat} />
+        )}
       </div>
     </main>
+  );
+}
+
+function ChatPanel({ messages, draft, running, live, error, onDraft, onSend, onStop, onClear }: { messages: ChatMessage[]; draft: string; running: boolean; live: string | null; error: string | null; onDraft: (value: string) => void; onSend: () => void; onStop: () => void; onClear: () => void }) {
+  return (
+    <section className="chat-panel" aria-labelledby="chat-heading">
+      <div className="chat-heading"><div><p className="eyebrow">Personal chat</p><h2 id="chat-heading">A private local conversation</h2></div><button type="button" className="text-button" onClick={onClear} disabled={messages.length === 0 || running}>Clear chat</button></div>
+      <p className="chat-note">One local response per turn. The conversation is saved only in this browser.</p>
+      <div className="chat-messages" aria-live="polite">
+        {messages.length === 0 ? <div className="chat-empty"><Cpu className="icon-md" aria-hidden /><p>Ask for a second opinion, a rewrite, or help thinking through a decision.</p></div> : messages.map((message) => <article key={message.id} className={message.role === "user" ? "chat-message chat-message-user" : "chat-message chat-message-assistant"}><span className="chat-role">{message.role === "user" ? "You" : "Local assistant"}</span><p>{message.content}</p></article>)}
+      </div>
+      <textarea aria-label="Chat message" value={draft} onChange={(event) => onDraft(event.target.value)} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") onSend(); }} maxLength={CHAT_LIMITS.maxContent} rows={4} disabled={running} placeholder="Write a message…" className="question-input chat-input" />
+      <div className="composer-actions"><button type="button" className="primary-button" onClick={onSend} disabled={running || draft.trim().length === 0}>Send locally <ArrowUpRight className="icon-sm" aria-hidden /></button>{running ? <button type="button" className="secondary-button" onClick={onStop}><Square className="icon-xs" aria-hidden /> Stop after this generation</button> : null}</div>
+      {live ? <div className="status-card" role="status"><LoaderCircle className="icon-sm spin" aria-hidden />{live}</div> : null}
+      {error ? <div className="error-card" role="alert"><CircleAlert className="icon-sm" aria-hidden />{error}</div> : null}
+    </section>
   );
 }
 

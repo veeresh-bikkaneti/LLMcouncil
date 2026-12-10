@@ -3,6 +3,44 @@ export type SeatId = (typeof SEAT_IDS)[number];
 
 export type HearingMode = "quick" | "full";
 
+export type ChatRole = "user" | "assistant";
+
+export type ChatMessage = {
+  id: string;
+  role: ChatRole;
+  content: string;
+  at: number;
+};
+
+export const CHAT_LIMITS = {
+  maxMessages: 12,
+  maxContent: 1600,
+  maxCharacters: 5200,
+  maxStoredBytes: 24_000,
+} as const;
+
+export function validChatMessages(value: unknown): ChatMessage[] {
+  if (!Array.isArray(value)) return [];
+  const messages: ChatMessage[] = [];
+  for (const item of value.slice(-CHAT_LIMITS.maxMessages)) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Partial<ChatMessage>;
+    if (typeof row.id !== "string" || !row.id || (row.role !== "user" && row.role !== "assistant")) continue;
+    if (typeof row.content !== "string") continue;
+    const content = row.content.replace(/\s+/g, " ").trim().slice(0, CHAT_LIMITS.maxContent);
+    if (!content || typeof row.at !== "number" || !Number.isFinite(row.at)) continue;
+    messages.push({ id: row.id.slice(0, 80), role: row.role, content, at: row.at });
+  }
+  let total = 0;
+  const bounded: ChatMessage[] = [];
+  for (const message of [...messages].reverse()) {
+    if (total + message.content.length > CHAT_LIMITS.maxCharacters) break;
+    bounded.unshift(message);
+    total += message.content.length;
+  }
+  return bounded;
+}
+
 export type Seat = {
   id: SeatId;
   name: string;

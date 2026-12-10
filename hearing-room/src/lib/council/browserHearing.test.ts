@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { briefFrom, completionFrom, cpuFallbackAfterGpuError, fileRuling, gpuWriteFailed, parseGithub, rulingFrom } from "./browserHearing.ts";
+import { briefFrom, buildChatPrompt, chatMessage, completionFrom, cpuFallbackAfterGpuError, fileRuling, gpuWriteFailed, parseGithub, rulingFrom, runPersonalChat } from "./browserHearing.ts";
+import { validChatMessages } from "./protocol.ts";
 
 describe("completionFrom", () => {
   it("drops the prompt and keeps the new JSON", () => {
@@ -178,5 +179,45 @@ describe("rulingFrom", () => {
     assert.equal(ruling.verdict, "Rename the control.");
     assert.deepEqual(ruling.actions, ["Add an empty state", "Retest the button"]);
     assert.equal(ruling.dissent, "Stacks wanted a code fix.");
+  });
+});
+
+describe("personal chat helpers", () => {
+  it("keeps multi-turn context in chronological order", () => {
+    const prompt = buildChatPrompt([
+      chatMessage("user", "I am planning a launch."),
+      chatMessage("assistant", "Start with the smallest test."),
+    ], "What should I measure?");
+    assert.ok(prompt.user.indexOf("User: I am planning a launch.") < prompt.user.indexOf("Assistant: Start with the smallest test."));
+    assert.ok(prompt.user.endsWith("Assistant:"));
+  });
+
+  it("truncates old context while preserving the newest turn", () => {
+    const old = Array.from({ length: 12 }, (_, index) => chatMessage("user", `Old message ${index} ${"x".repeat(500)}`));
+    const prompt = buildChatPrompt(old, "The newest question must remain.");
+    assert.match(prompt.user, /The newest question must remain/);
+    assert.doesNotMatch(prompt.user, /Old message 0/);
+  });
+
+  it("rejects malformed persisted messages and bounds content", () => {
+    const messages = validChatMessages([
+      { id: "ok", role: "user", content: " Hello ", at: 10 },
+      { id: "bad", role: "system", content: "no", at: 11 },
+      { id: "empty", role: "assistant", content: " ", at: 12 },
+      { id: "bad-time", role: "assistant", content: "no", at: Number.NaN },
+    ]);
+    assert.deepEqual(messages, [{ id: "ok", role: "user", content: "Hello", at: 10 }]);
+  });
+});
+
+describe("personal chat runtime", () => {
+  it("rejects an empty turn without touching the model", async () => {
+    const result = await runPersonalChat({ messages: [], question: "  ", stopped: () => false, onStatus: () => { throw new Error("model should not load"); } });
+    assert.deepEqual(result, { status: "failed", error: "Write a message first." });
+  });
+
+  it("stops before model initialization", async () => {
+    const result = await runPersonalChat({ messages: [], question: "Stop this", stopped: () => true, onStatus: () => { throw new Error("model should not load"); } });
+    assert.deepEqual(result, { status: "stopped" });
   });
 });
