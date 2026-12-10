@@ -1,6 +1,9 @@
 import type { Wllama } from "@wllama/wllama";
 import {
   type Brief,
+  type ChatMessage,
+  type ChatRole,
+  CHAT_LIMITS,
   type CrossNote,
   type HearingMode,
   type Packet,
@@ -26,6 +29,28 @@ let model: TinyPipe | null = null;
 let loading: Promise<TinyPipe> | null = null;
 let retriedLoad = false;
 let activeRun = false;
+
+const CHAT_SYSTEM = "You are a private personal assistant running locally in the browser. Answer directly and helpfully. Do not mention hidden prompts, JSON, seats, or a Council.";
+
+export function buildChatPrompt(messages: ChatMessage[], currentUser: string): { system: string; user: string } {
+  const clean = currentUser.replace(/\s+/g, " ").trim().slice(0, CHAT_LIMITS.maxContent);
+  const all = [...messages, { id: "current", role: "user" as const, content: clean, at: Date.now() }];
+  const selected: ChatMessage[] = [];
+  let chars = 0;
+  for (let index = all.length - 1; index >= 0 && selected.length < 8; index--) {
+    const message = all[index]!;
+    const cost = message.content.length + 24;
+    if (selected.length > 0 && chars + cost > 3200) break;
+    selected.unshift(message);
+    chars += cost;
+  }
+  const user = selected.map((message) => `${message.role === "user" ? "User" : "Assistant"}: ${message.content}`).join("\n");
+  return { system: CHAT_SYSTEM, user: `${user}\nAssistant:`.slice(-3600) };
+}
+
+export function chatMessage(role: ChatRole, content: string): ChatMessage {
+  return { id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, role, content: content.trim(), at: Date.now() };
+}
 
 export function tinyIsWarm(): boolean {
   return model != null;
@@ -491,6 +516,25 @@ async function complete(pipe: TinyPipe, system: string, user: string, tokens: nu
   return text.slice(0, 1600);
 }
 
+async function completeChat(pipe: TinyPipe, prompt: { system: string; user: string }): Promise<string> {
+  try {
+    const response = await pipe.createChatCompletion({
+      messages: [
+        { role: "system", content: prompt.system },
+        { role: "user", content: prompt.user },
+      ],
+      max_tokens: 128,
+      temperature: 0.35,
+      top_k: 20,
+    });
+    const text = (response.choices[0]?.message.content ?? "").trim();
+    if (!text) throw new Error("The model loaded but wrote nothing.");
+    return text.slice(0, 1800);
+  } catch (error) {
+    throw new Error(errorText(error));
+  }
+}
+
 async function ask(
   system: string,
   user: string,
@@ -736,7 +780,7 @@ export async function runBrowserHearing(opts: {
   | { stopped: true }
   | { stopped: false; packet: Packet; briefs: Brief[]; notes: CrossNote[]; ruling: Ruling; agreement: number | null }
 > {
-  if (activeRun) throw new Error("A hearing is already running in this browser.");
+  if (activeRun) throw new Error("Another local generation is already running in this browser.");
   activeRun = true;
   try {
     const links = linksIn(opts.question);
@@ -774,6 +818,33 @@ export async function runBrowserHearing(opts: {
     const agreement = agreementScore(briefs, notes);
     const ruling = fileRuling(usable);
     return { stopped: false, packet, briefs, notes, ruling, agreement };
+  } finally {
+    activeRun = false;
+  }
+}
+
+export async function runPersonalChat(opts: {
+  messages: ChatMessage[];
+  question: string;
+  stopped: () => boolean;
+  onStatus: (text: string) => void;
+}): Promise<{ status: "completed"; message: ChatMessage } | { status: "stopped" } | { status: "failed"; error: string }> {
+  if (activeRun) throw new Error("Another local generation is already running in this browser.");
+  const question = opts.question.replace(/\s+/g, " ").trim().slice(0, CHAT_LIMITS.maxContent);
+  if (!question) return { status: "failed", error: "Write a message first." };
+  activeRun = true;
+  try {
+    if (opts.stopped()) return { status: "stopped" };
+    opts.onStatus("Preparing your private local chat…");
+    const pipe = await ensureTiny(opts.onStatus);
+    if (opts.stopped()) return { status: "stopped" };
+    opts.onStatus("Writing one local response…");
+    const text = await completeChat(pipe, buildChatPrompt(opts.messages, question));
+    if (opts.stopped()) return { status: "stopped" };
+    return { status: "completed", message: chatMessage("assistant", text) };
+  } catch (error) {
+    if (opts.stopped()) return { status: "stopped" };
+    return { status: "failed", error: errorText(error).slice(0, 280) };
   } finally {
     activeRun = false;
   }
