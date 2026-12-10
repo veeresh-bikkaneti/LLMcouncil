@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, CheckCircle2, CircleAlert, Cpu, Database, Eye, HeartPulse, Library, LoaderCircle, Square } from "lucide-react";
-import { chatMessage, runBrowserHearing, runPersonalChat, tinyIsWarm } from "@/lib/council/browserHearing";
+import { abortLocalGeneration, chatMessage, runBrowserHearing, runPersonalChat, tinyIsWarm } from "@/lib/council/browserHearing";
 import {
   type Brief,
   type ChatMessage,
@@ -262,6 +262,7 @@ export function Chamber() {
 
   function stopChat() {
     chatStopRef.current = true;
+    abortLocalGeneration();
     setChatLive("Stopping after the current local generation…");
   }
 

@@ -29,6 +29,61 @@ let model: TinyPipe | null = null;
 let loading: Promise<TinyPipe> | null = null;
 let retriedLoad = false;
 let activeRun = false;
+let activeAbort: AbortController | null = null;
+
+type NativePrompt = { role: "system" | "user" | "assistant"; content: string };
+type NativeSession = { prompt: (input: string, options?: { signal?: AbortSignal }) => Promise<string>; destroy?: () => void };
+type NativeLanguageModel = {
+  availability: (options?: unknown) => Promise<string>;
+  create: (options?: { initialPrompts?: NativePrompt[]; monitor?: (monitor: EventTarget) => void; signal?: AbortSignal; samplingMode?: string }) => Promise<NativeSession>;
+};
+
+function nativeLanguageModel(): NativeLanguageModel | null {
+  const candidate = (globalThis as typeof globalThis & { LanguageModel?: NativeLanguageModel }).LanguageModel;
+  return candidate && typeof candidate.availability === "function" && typeof candidate.create === "function" ? candidate : null;
+}
+
+function nativeHistory(messages: ChatMessage[]): NativePrompt[] {
+  return messages.slice(-8).map((message) => ({ role: message.role, content: message.content }));
+}
+
+async function completeWithChrome(messages: ChatMessage[], question: string, onStatus: (text: string) => void, stopped: () => boolean): Promise<string | null> {
+  const api = nativeLanguageModel();
+  if (!api) return null;
+  let availability = "unavailable";
+  try {
+    availability = await api.availability({ expectedInputs: [{ type: "text", languages: ["en"] }], expectedOutputs: [{ type: "text", languages: ["en"] }] });
+  } catch {
+    return null;
+  }
+  if (availability === "unavailable" || stopped()) return null;
+  onStatus(availability === "available" ? "Using Chrome Gemini Nano locally…" : "Preparing Chrome Gemini Nano locally…");
+  const controller = new AbortController();
+  activeAbort = controller;
+  let session: NativeSession | null = null;
+  try {
+    session = await api.create({
+      initialPrompts: [{ role: "system", content: CHAT_SYSTEM }, ...nativeHistory(messages)],
+      samplingMode: "balanced",
+      signal: controller.signal,
+      monitor: (monitor) => monitor.addEventListener("downloadprogress", (event) => {
+        const loaded = (event as Event & { loaded?: number }).loaded;
+        if (typeof loaded === "number") onStatus(`Downloading Chrome Gemini Nano… ${Math.round(loaded * 100)}%`);
+      }),
+    });
+    if (stopped()) return null;
+    const text = (await session.prompt(question, { signal: controller.signal })).trim();
+    if (!text) throw new Error("Chrome Gemini Nano returned an empty response.");
+    return text.slice(0, 1800);
+  } finally {
+    session?.destroy?.();
+    if (activeAbort === controller) activeAbort = null;
+  }
+}
+
+export function abortLocalGeneration(): void {
+  activeAbort?.abort();
+}
 
 const CHAT_SYSTEM = "You are a private personal assistant running locally in the browser. Answer directly and helpfully. Do not mention hidden prompts, JSON, seats, or a Council.";
 
@@ -835,7 +890,16 @@ export async function runPersonalChat(opts: {
   activeRun = true;
   try {
     if (opts.stopped()) return { status: "stopped" };
-    opts.onStatus("Preparing your private local chat…");
+    opts.onStatus("Checking for Chrome Gemini Nano…");
+    try {
+      const nativeText = await completeWithChrome(opts.messages.slice(0, -1), question, opts.onStatus, opts.stopped);
+      if (nativeText) return { status: "completed", message: chatMessage("assistant", nativeText) };
+    } catch {
+      if (opts.stopped()) return { status: "stopped" };
+      opts.onStatus(`Chrome Gemini Nano was unavailable. Using cached Wllama…`);
+    }
+    if (opts.stopped()) return { status: "stopped" };
+    opts.onStatus("Preparing cached Browser-local Wllama…");
     const pipe = await ensureTiny(opts.onStatus);
     if (opts.stopped()) return { status: "stopped" };
     opts.onStatus("Writing one local response…");
